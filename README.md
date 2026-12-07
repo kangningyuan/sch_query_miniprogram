@@ -75,7 +75,7 @@ D --> E[小程序/Web 下次启动按新 tag 加载]
      `gh-proxy.com`、`gcore.jsdelivr.net`、`raw.githubusercontent.com`、
      `cdn.jsdelivr.net`
    - 发现兜底另需（可选）：`data.jsdelivr.com`、`api.github.com`
-   - Logo 已改为主包内 `/static/shuping_logo.webp`，不需要 `downloadFile` 域名
+   - Logo 已改为主包内 `/static/shuping_logo.png`，不需要 `downloadFile` 域名
 
 2. **代码包优化**
    - 主包大小需控制在 2MB 以内

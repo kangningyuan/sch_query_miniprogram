@@ -16,7 +16,7 @@
         "useLanDebug": false,
         "showES6CompileOption": false,
         "checkInvalidKey": true,
-        "ignoreDevUnusedFiles": true
+        "ignoreDevUnusedFiles": false
     },
     "libVersion": "3.15.2",
     "condition": {}

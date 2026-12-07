@@ -37,7 +37,12 @@
                 "value": ".eslintrc.js"
             }
         ],
-        "include": []
+        "include": [
+            {
+                "type": "folder",
+                "value": "static"
+            }
+        ]
     },
     "setting": {
         "coverView": true,

@@ -170,12 +170,17 @@ Page({
     return results
   },
 
+  handleLogoError(e) {
+    // 本地图片加载失败时便于在 vConsole / 真机调试里定位
+    console.warn('[logo] 加载失败', e && e.detail)
+  },
+
   // 分享给朋友
   onShareAppMessage() {
     return {
       title: '叔蘋奖学金得奖信息查询系统',
       path: '/pages/index/index',
-      imageUrl: '/static/shuping_logo.webp'
+      imageUrl: '/static/shuping_logo.png'
     }
   },
 
@@ -184,7 +189,7 @@ Page({
     return {
       title: '叔蘋奖学金得奖信息查询系统',
       path: '/pages/index/index',
-      imageUrl: '/static/shuping_logo.webp'
+      imageUrl: '/static/shuping_logo.png'
     }
   }
 
