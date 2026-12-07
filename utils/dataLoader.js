@@ -153,6 +153,18 @@ function fetchChunkWithHedge(chunk, manifest, deadline) {
   var promise = (function () {
     var excluded = []
     var lastError = null
+    var allowedHosts = null
+
+    // 弱 manifest 没有 SHA-256 时，不同 CDN 的 main 快照可能不一致。
+    // 固定到 manifest 来源域名，宁可慢一点，也不能把不同版本拼在一起。
+    if (manifest.strictHost) {
+      allowedHosts = hostsModule.getEnabledHosts().filter(function (host) {
+        return host.id === manifest.sourceHostId
+      })
+      if (!allowedHosts.length) {
+        return Promise.reject(new Error('弱 manifest 缺少可固定的数据源: ' + manifest.sourceHostId))
+      }
+    }
 
     function attempt(index) {
       if (index >= config.MAX_ATTEMPTS) {
@@ -162,13 +174,14 @@ function fetchChunkWithHedge(chunk, manifest, deadline) {
         return Promise.reject(new Error('整体加载超时'))
       }
 
-      var first = hostsModule.pickHost(excluded)
+      var first = hostsModule.pickHost(excluded, allowedHosts)
       if (!first) {
         return Promise.reject(lastError || new Error('没有可用域名'))
       }
 
-      excluded = excluded.concat([first.id])
-      var second = hostsModule.pickHost(excluded)
+      // strictHost 只有一个允许域名：不要把它排除，否则后续 attempt 会直接失败
+      if (!manifest.strictHost) excluded = excluded.concat([first.id])
+      var second = manifest.strictHost ? null : hostsModule.pickHost(excluded, allowedHosts)
       if (second) excluded = excluded.concat([second.id])
 
       var race = raceWithHedge(

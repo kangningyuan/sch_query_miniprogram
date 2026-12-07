@@ -18,6 +18,16 @@ function getEnabledHosts() {
   })
 }
 
+/**
+ * 参与 manifest 竞速的域名。
+ * 其余域名只作为分片兜底，避免启动时并发请求数超过微信上限。
+ */
+function getBootstrapHosts() {
+  return getEnabledHosts().filter(function (host) {
+    return host.bootstrap !== false
+  })
+}
+
 function buildManifestUrl(host) {
   var stamp = Date.now()
   if (host.type === 'origin') {
@@ -173,6 +183,7 @@ function resetInFlight() {
 
 module.exports = {
   getEnabledHosts: getEnabledHosts,
+  getBootstrapHosts: getBootstrapHosts,
   buildManifestUrl: buildManifestUrl,
   buildChunkUrl: buildChunkUrl,
   buildProbeUrl: buildProbeUrl,

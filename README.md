@@ -17,8 +17,10 @@
 
 ### 🚀 多 CDN + manifest 驱动加载
 - `data_v2/manifest.json` 描述分片，客户端不写死分片数量
-- 8 个分片（约 145KB/片，gzip 后约 23KB/片）
-- 多域名池（jsDelivr / jsdmirror / gh-proxy / raw）竞速 + 健康度调度
+- 8 个分片（约 149KB/片，gzip 后约 25KB/片）
+- 小程序端 18 个数据域名：jsDelivr 边缘、国内镜像、raw 前缀代理、githack / statically
+- Web 端同源优先，外部 12 个 CORS 可用域名兜底
+- manifest 竞速只用 10 个 bootstrap 域名，其余域名按健康度做分片兜底
 - 每片校验记录数、字节数、SHA-256，允许不同分片来自不同 CDN
 - 并发 4 + 跨域名重试 + 慢请求对冲
 - 分片级本地缓存，二次启动秒开
@@ -70,11 +72,15 @@ D --> E[小程序/Web 下次启动按新 tag 加载]
 ## 注意事项 ⚠️
 
 1. **域名白名单配置**
-   - 在小程序后台把以下域名加入 request 合法域名：
+   - 在小程序后台把以下 18 个域名加入 request 合法域名：
      `fastly.jsdelivr.net`、`testingcf.jsdelivr.net`、`cdn.jsdmirror.com`、
-     `gh-proxy.com`、`gcore.jsdelivr.net`、`raw.githubusercontent.com`、
-     `cdn.jsdelivr.net`
+     `gh-proxy.com`、`v6.gh-proxy.org`、`hk.gh-proxy.org`、
+     `gcore.jsdelivr.net`、`raw.githubusercontent.com`、`cdn.jsdelivr.net`、
+     `ghfast.top`、`ghproxy.net`、`gh.zwy.one`、`cors.isteed.cc`、
+     `rawcdn.githack.com`、`cdn.statically.io`、`moeyy.cn`、
+     `ghproxy.homeboyc.cn`、`ghfile.geekertao.top`
    - 发现兜底另需（可选）：`data.jsdelivr.com`、`api.github.com`
+     （与上面合计 20 个，正好是微信每类上限）
    - Logo 已改为主包内 `/static/shuping_logo.png`，不需要 `downloadFile` 域名
 
 2. **代码包优化**

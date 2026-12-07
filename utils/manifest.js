@@ -13,6 +13,9 @@ var hostsModule = require('./hosts')
 var VERSION_PATTERN = /^[A-Za-z0-9._-]+$/
 var CHUNK_PATTERN = /^chunk_\d{3}\.json$/
 var SETTLE_MS = 2500
+// 拿到第一个真实 tag 后，再等一小段时间收集其它域名，
+// 选择 generatedAt 最新的版本，避免旧边缘缓存“抢答”成旧数据。
+var TAG_SETTLE_MS = 1000
 
 function isWeakVersion(version) {
   return !version || version === 'main' || version.indexOf('main-') === 0
@@ -103,8 +106,11 @@ function fetchManifestFromHost(host) {
 
 function raceManifest(options) {
   options = options || {}
-  var hosts = options.hosts || hostsModule.getEnabledHosts()
+  // 默认只让 bootstrap 域名参与竞速；扩展域名留给分片兜底，
+  // 避免一次启动向全部 18 个域名发请求（微信并发上限 10）。
+  var hosts = options.hosts || hostsModule.getBootstrapHosts()
   var waveDelay = options.waveDelay == null ? 300 : options.waveDelay
+  var tagSettleMs = options.tagSettleMs == null ? TAG_SETTLE_MS : options.tagSettleMs
 
   return new Promise(function (resolve, reject) {
     if (!hosts.length) {
@@ -132,6 +138,7 @@ function raceManifest(options) {
     var settled = false
     var best = null
     var settleTimer = null
+    var realSettleStarted = false
 
     function cleanup() {
       timers.forEach(function (timer) {
@@ -150,18 +157,44 @@ function raceManifest(options) {
       resolve(value)
     }
 
+    function freshness(value) {
+      var manifest = value && value.manifest
+      if (!manifest || isWeakVersion(manifest.version)) return -1
+      var parsed = Date.parse(manifest.generatedAt || '')
+      return isNaN(parsed) ? 0 : parsed
+    }
+
+    function prefer(a, b) {
+      if (!a) return b
+      if (!b) return a
+      var fa = freshness(a)
+      var fb = freshness(b)
+      if (fa !== fb) return fa > fb ? a : b
+      return String(a.manifest.version) >= String(b.manifest.version) ? a : b
+    }
+
     function accept(value) {
       if (settled) return
-      if (!best) best = value
+      best = prefer(best, value)
 
       var version = value.manifest && value.manifest.version
       if (!isWeakVersion(version)) {
-        // 真实 tag：直接采用
-        finish(value)
+        // 真实 tag：不要立刻采用，给其它域名一个短窗口，
+        // 选 generatedAt 最新的版本，避免旧边缘缓存抢答。
+        if (!realSettleStarted) {
+          realSettleStarted = true
+          if (settleTimer) {
+            clearTimeout(settleTimer)
+            settleTimer = null
+          }
+          settleTimer = setTimeout(function () {
+            finish(best)
+          }, tagSettleMs)
+        }
         return
       }
 
-      // 先拿到的是 seed/main：给其他域名一个短暂窗口
+      // 先拿到的是 seed/main：给其他域名一个较长窗口等真实 tag
       if (!settleTimer) {
         settleTimer = setTimeout(function () {
           finish(best)
@@ -249,6 +282,8 @@ function discoverViaJsDelivrApi() {
         generatedAt: '',
         totalRecords: null,
         weak: true,
+        // Data API 提供了每片 SHA-256，跨域名合并仍是同一快照，无需固定单域名。
+        strictHost: false,
         chunks: files.map(function (file) {
           return {
             name: file.name.split('/').pop(),
@@ -294,6 +329,10 @@ function discoverViaGitHubApi() {
         generatedAt: '',
         totalRecords: null,
         weak: true,
+        // 只有 size，没有 SHA-256：必须把所有分片固定到同一域名，
+        // 否则不同边缘的 main 快照可能被混在一起。
+        strictHost: true,
+        sourceHostId: 'raw',
         chunks: files.map(function (file) {
           return {
             name: file.name,
@@ -328,7 +367,7 @@ function probeOne(dir, name) {
 
     return requestHead(host, dir, name).then(
       function () {
-        return { exists: true }
+        return { exists: true, hostId: host.id }
       },
       function (error) {
         if (error.status === 404) {
@@ -338,7 +377,7 @@ function probeOne(dir, name) {
         }
         if (error.status === 405) {
           // 少数 CDN 不支持 HEAD，按存在处理（探测只是最后兜底）
-          return { exists: true }
+          return { exists: true, hostId: host.id }
         }
         return tryAt(index + 1)
       }
@@ -352,6 +391,7 @@ function probeManifest(dir, maxChunks) {
   var chunks = []
   var index = 0
   var misses = 0
+  var sourceHostId = null
 
   function next() {
     if (index >= maxChunks || misses >= 2) return Promise.resolve()
@@ -361,6 +401,7 @@ function probeManifest(dir, maxChunks) {
     return probeOne(dir, name).then(function (result) {
       if (result.exists) {
         misses = 0
+        if (!sourceHostId) sourceHostId = result.hostId
         chunks.push({ name: name, size: null, records: null, sha256: null })
       } else {
         misses += 1
@@ -381,6 +422,10 @@ function probeManifest(dir, maxChunks) {
       generatedAt: '',
       totalRecords: null,
       weak: true,
+      // 没有 size / sha256，跨域名合并无法证明是同一份快照；
+      // 固定到探测到的第一个域名，宁可少一个来源也不混版本。
+      strictHost: true,
+      sourceHostId: sourceHostId,
       chunks: chunks
     }
 

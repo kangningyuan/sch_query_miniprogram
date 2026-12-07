@@ -15,7 +15,12 @@ const { URL } = require('node:url')
 const ROOT = path.resolve(__dirname, '..')
 const REAL_DATA_ROOT = path.join(ROOT, 'dev_docs', 'scholarship-query')
 const REAL_MANIFEST = path.join(REAL_DATA_ROOT, 'data_v2', 'manifest.json')
-const EXPECTED_RECORDS = 10554
+const LOCAL_MANIFEST = fs.existsSync(REAL_MANIFEST)
+  ? JSON.parse(fs.readFileSync(REAL_MANIFEST, 'utf8'))
+  : null
+// 记录数随数据更新变化，以本地 manifest 为准，避免每次更新数据都要改测试
+const EXPECTED_RECORDS = LOCAL_MANIFEST ? LOCAL_MANIFEST.totalRecords : 0
+const EXPECTED_CHUNKS = LOCAL_MANIFEST ? LOCAL_MANIFEST.chunks.length : 0
 
 const storage = new Map()
 const state = {
@@ -24,7 +29,8 @@ const state = {
   failHosts: new Set(),
   offline: false,
   delayMs: 0,
-  failManifests: false
+  failManifests: false,
+  manifests: {}
 }
 
 function resetState() {
@@ -35,6 +41,7 @@ function resetState() {
   state.offline = false
   state.delayMs = 0
   state.failManifests = false
+  state.manifests = {}
 }
 
 function fileForUrl(rawUrl) {
@@ -76,6 +83,11 @@ function respond(request, response) {
 
   if (state.failHosts.has(target.host)) {
     response.success({ statusCode: 503, data: 'unavailable' })
+    return
+  }
+
+  if (target.relative.endsWith('manifest.json') && state.manifests[target.host]) {
+    response.success({ statusCode: 200, data: state.manifests[target.host] })
     return
   }
 
@@ -150,6 +162,7 @@ global.wx = {
 const config = require('../utils/dataConfig')
 const dataLoader = require('../utils/dataLoader')
 const integrity = require('../utils/integrity')
+const hostsModule = require('../utils/hosts')
 
 function setHosts(list) {
   config.HOSTS = list
@@ -186,6 +199,59 @@ test('纯 JS SHA-256 与 Node 官方实现一致', () => {
   }
 })
 
+test('CDN URL 构造：jsdelivr / raw 前缀代理 / githack 均使用同一 tag', () => {
+  const jsdelivr = {
+    id: 'jsd',
+    type: 'jsdelivr',
+    base: 'https://fastly.jsdelivr.net/gh/o/r',
+    enabled: true
+  }
+  const proxy = {
+    id: 'proxy',
+    type: 'rawproxy',
+    base: 'https://gh-proxy.com/https://raw.githubusercontent.com/o/r',
+    enabled: true
+  }
+  const githack = {
+    id: 'githack',
+    type: 'raw',
+    base: 'https://rawcdn.githack.com/o/r',
+    enabled: true
+  }
+  const ref = 'data-v2-20261207T143705Z-1'
+
+  assert.match(
+    hostsModule.buildManifestUrl(jsdelivr),
+    /^https:\/\/fastly\.jsdelivr\.net\/gh\/o\/r@main\/data_v2\/manifest\.json\?t=\d+$/
+  )
+  assert.equal(
+    hostsModule.buildChunkUrl(jsdelivr, ref, 'chunk_000.json'),
+    `https://fastly.jsdelivr.net/gh/o/r@${ref}/data_v2/chunk_000.json`
+  )
+
+  assert.match(
+    hostsModule.buildManifestUrl(proxy),
+    /^https:\/\/gh-proxy\.com\/https:\/\/raw\.githubusercontent\.com\/o\/r\/main\/data_v2\/manifest\.json\?t=\d+$/
+  )
+  assert.equal(
+    hostsModule.buildChunkUrl(proxy, ref, 'chunk_000.json'),
+    `https://gh-proxy.com/https://raw.githubusercontent.com/o/r/${ref}/data_v2/chunk_000.json`
+  )
+
+  assert.equal(
+    hostsModule.buildChunkUrl(githack, ref, 'chunk_000.json'),
+    `https://rawcdn.githack.com/o/r/${ref}/data_v2/chunk_000.json`
+  )
+})
+
+test('域名池规模与 bootstrap 分组：不超过微信 request 白名单上限', () => {
+  assert.equal(hostsModule.getEnabledHosts().length, 18)
+  const bootstrap = hostsModule.getBootstrapHosts()
+  assert.ok(bootstrap.length > 0)
+  assert.ok(bootstrap.length <= 10, 'manifest 竞速并发不能超过微信 10 个请求')
+  assert.ok(bootstrap.every((host) => host.bootstrap !== false))
+})
+
 test(
   '真实数据：manifest 驱动加载，分片来自不同域名并合并',
   { skip: !fs.existsSync(REAL_MANIFEST) },
@@ -198,8 +264,36 @@ test(
     const result = await dataLoader.load({})
 
     assert.equal(result.records.length, EXPECTED_RECORDS)
-    assert.equal(Object.keys(result.sources).length, 8)
+    assert.equal(Object.keys(result.sources).length, EXPECTED_CHUNKS)
     assert.equal(new Set(Object.values(result.sources)).size, 2, '应当同时使用两个域名')
+  }
+)
+
+test(
+  '多个正式 tag：选择 generatedAt 最新的版本，避免旧边缘抢答',
+  { skip: !fs.existsSync(REAL_MANIFEST) },
+  async () => {
+    resetState()
+    const oldManifest = Object.assign({}, LOCAL_MANIFEST, {
+      version: 'mini-old-tag',
+      generatedAt: '2026-12-07T10:00:00.000Z'
+    })
+    const newManifest = Object.assign({}, LOCAL_MANIFEST, {
+      version: 'mini-new-tag',
+      generatedAt: '2026-12-07T14:00:00.000Z'
+    })
+    state.manifests = {
+      'a.test': JSON.stringify(oldManifest),
+      'b.test': JSON.stringify(newManifest)
+    }
+    setHosts(
+      twoLocalHosts().map((host) => Object.assign({}, host, { bootstrap: true }))
+    )
+    await dataLoader.clearAllCaches()
+
+    const result = await dataLoader.load({ forceRefresh: true })
+    assert.equal(result.version, 'mini-new-tag')
+    assert.equal(result.records.length, EXPECTED_RECORDS)
   }
 )
 
@@ -252,7 +346,9 @@ test(
     const result = await dataLoader.load({ forceRefresh: true })
     assert.equal(result.records.length, EXPECTED_RECORDS)
     assert.equal(result.version, 'main-probe')
-    assert.equal(Object.keys(result.sources).length, 8)
+    assert.equal(Object.keys(result.sources).length, EXPECTED_CHUNKS)
+    // 弱 manifest 没有 SHA-256，必须固定同一域名，不能跨 CDN 混版本
+    assert.equal(new Set(Object.values(result.sources)).size, 1)
   }
 )
 
