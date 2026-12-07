@@ -12,6 +12,11 @@ var hostsModule = require('./hosts')
 
 var VERSION_PATTERN = /^[A-Za-z0-9._-]+$/
 var CHUNK_PATTERN = /^chunk_\d{3}\.json$/
+var SETTLE_MS = 2500
+
+function isWeakVersion(version) {
+  return !version || version === 'main' || version.indexOf('main-') === 0
+}
 
 function validateManifest(raw, allowWeak) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -125,14 +130,17 @@ function raceManifest(options) {
     var failed = 0
     var allStarted = false
     var settled = false
+    var best = null
+    var settleTimer = null
 
     function cleanup() {
       timers.forEach(function (timer) {
         clearTimeout(timer)
       })
+      if (settleTimer) clearTimeout(settleTimer)
     }
 
-    function succeed(value) {
+    function finish(value) {
       if (settled) return
       settled = true
       cleanup()
@@ -142,11 +150,34 @@ function raceManifest(options) {
       resolve(value)
     }
 
+    function accept(value) {
+      if (settled) return
+      if (!best) best = value
+
+      var version = value.manifest && value.manifest.version
+      if (!isWeakVersion(version)) {
+        // 真实 tag：直接采用
+        finish(value)
+        return
+      }
+
+      // 先拿到的是 seed/main：给其他域名一个短暂窗口
+      if (!settleTimer) {
+        settleTimer = setTimeout(function () {
+          finish(best)
+        }, SETTLE_MS)
+      }
+    }
+
     function fail(error) {
       errors.push(error)
       failed += 1
       if (settled) return
       if (allStarted && failed >= started) {
+        if (best) {
+          finish(best)
+          return
+        }
         settled = true
         cleanup()
         tasks.forEach(function (task) {
@@ -171,7 +202,7 @@ function raceManifest(options) {
         started += 1
         var task = fetchManifestFromHost(host)
         tasks.push(task)
-        task.promise.then(succeed, fail)
+        task.promise.then(accept, fail)
       })
     }
 
