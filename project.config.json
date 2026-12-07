@@ -3,7 +3,40 @@
     "compileType": "miniprogram",
     "libVersion": "3.7.11",
     "packOptions": {
-        "ignore": [],
+        "ignore": [
+            {
+                "type": "folder",
+                "value": "dev_docs"
+            },
+            {
+                "type": "folder",
+                "value": "docs"
+            },
+            {
+                "type": "folder",
+                "value": "tests"
+            },
+            {
+                "type": "folder",
+                "value": "readme_file"
+            },
+            {
+                "type": "folder",
+                "value": "components"
+            },
+            {
+                "type": "folder",
+                "value": ".github"
+            },
+            {
+                "type": "file",
+                "value": "README.md"
+            },
+            {
+                "type": "file",
+                "value": ".eslintrc.js"
+            }
+        ],
         "include": []
     },
     "setting": {

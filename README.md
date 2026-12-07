@@ -15,16 +15,19 @@
 
 ## 技术亮点 ✨
 
-### 🚀 CDN 分片加载技术
-- 采用 jsDelivr CDN 加速全球访问
-- 数据分片并行加载，单分片平均大小20K
-- 自动缓存控制策略（通过 URL 时间戳参数）
+### 🚀 多 CDN + manifest 驱动加载
+- `data_v2/manifest.json` 描述分片，客户端不写死分片数量
+- 8 个分片（约 145KB/片，gzip 后约 23KB/片）
+- 多域名池（jsDelivr / jsdmirror / gh-proxy / raw）竞速 + 健康度调度
+- 每片校验记录数、字节数、SHA-256，允许不同分片来自不同 CDN
+- 并发 4 + 跨域名重试 + 慢请求对冲
+- 分片级本地缓存，二次启动秒开
 
 ### ⚡ 核心功能
-- 首屏加载时间 < 1.5s 
 - 支持 1W+ 条记录的即时搜索
 - 智能拼音匹配
 - 防抖优化（400ms 延迟触发）
+- 加载进度、失败重试、`onShow` / 网络恢复自愈
 
 ## 迁移改造 🛠
 
@@ -49,19 +52,30 @@
 
 ## 数据更新机制 🔄
 
-### CDN 同步流程(必要时请更改chunk数量)
+### 数据发布流程
 ```mermaid
 graph LR
-A[更新GitHub数据分片] --> B[提交到main分支]
-B --> C[jsDelivr CDN自动同步]
-C --> D[小程序下次启动加载新数据]
+A[更新 data/chunk_*.json] --> B[PR 自动合并到 main]
+B --> C[GitHub Action 生成 data_v2 + manifest + tag]
+C --> D[purge jsDelivr manifest 缓存]
+D --> E[小程序/Web 下次启动按新 tag 加载]
 ```
+
+- 数据维护流程不变：只改 `data/`；
+- 分片数量由构建脚本自动决定，客户端不感知；
+- 发布失败时线上仍是旧 manifest，旧 tag 永远可用；
+- 契约详见 [docs/data-contract.md](./docs/data-contract.md)。
 
 
 ## 注意事项 ⚠️
 
 1. **域名白名单配置**
-   - 在小程序后台添加相应的CDN缓存的地址 `cdn.jsdelivr.net` 到 request 合法域名
+   - 在小程序后台把以下域名加入 request 合法域名：
+     `fastly.jsdelivr.net`、`testingcf.jsdelivr.net`、`cdn.jsdmirror.com`、
+     `gh-proxy.com`、`gcore.jsdelivr.net`、`raw.githubusercontent.com`、
+     `cdn.jsdelivr.net`
+   - 发现兜底另需（可选）：`data.jsdelivr.com`、`api.github.com`
+   - Logo 已改为主包内 `/static/shuping_logo.webp`，不需要 `downloadFile` 域名
 
 2. **代码包优化**
    - 主包大小需控制在 2MB 以内

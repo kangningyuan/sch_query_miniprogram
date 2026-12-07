@@ -1,11 +1,26 @@
 <view class="container">
-  <image src="https://cdn.jsdelivr.net/gh/shuping1939/scholarship-query@main/assets/shuping_logo.webp" class="logo"></image>
-  <!-- <image src="/static/shuping_logo.webp" class="logo"></image> -->
+  <image src="/static/shuping_logo.webp" class="logo"></image>
   <text class="title">叔蘋得奖信息查询</text>
+
   <view class="search-box">
-    <input id="searchInput" placeholder="输入学号/姓名/拼音" bindinput="handleInput" focus="{{true}}" />
-    <view id="loading" wx:if="{{isLoading}}">数据加载中...</view>
+    <input
+      id="searchInput"
+      placeholder="输入学号/姓名/拼音"
+      bindinput="handleInput"
+      focus="{{true}}"
+    />
+    <view id="loading" wx:if="{{isLoading}}">{{progressText || '数据加载中...'}}</view>
   </view>
+
+  <!-- 加载失败：给出可操作的重试入口，而不是只弹一个 toast -->
+  <view class="load-error" wx:if="{{loadError}}">
+    <text class="load-error__text">数据加载失败</text>
+    <text class="load-error__tip">请检查网络后重试</text>
+    <text class="load-error__detail">{{loadErrorDetail}}</text>
+    <button class="retry-btn" size="mini" bindtap="handleRetry">重新加载</button>
+  </view>
+
+  <view class="degraded-tip" wx:if="{{degradedTip}}">{{degradedTip}}</view>
 
   <view id="results">
     <block wx:for="{{searchResults}}" wx:key="index">
@@ -20,15 +35,17 @@
     </block>
   </view>
 
-  <view id="stats">努力查找中...根据输入查找到 {{resultCount}} 条结果</view>
+  <view id="stats">
+    努力查找中...根据输入查找到 {{resultCount}} 条结果<text wx:if="{{truncated}}">（仅展示前 50 条，请输入更精确的关键词）</text>
+  </view>
 </view>
 
 <view class="footer">
-  <text class="update-status">数据更新截止:2025年12月</text>
+  <text class="update-status">数据更新截止:{{dataUpdatedAt || '2026年12月'}}</text>
   <text class="SHUPING-info">信息补充或建议，请联系叔蘋同学会</text>
   <text class="email">📧：shuping1939@163.com</text>
   <text class="author-info">Powered by 袁康宁(9141) & 金清扬(10140)</text>
-<!-- 
+<!--
 🌈🌈🌈🌈🌈🥚🥚🥚🥚🥚
 欢迎你打开主页源码中包含的彩蛋！
 

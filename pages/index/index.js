@@ -1,99 +1,173 @@
-const app = getApp()
+const dataLoader = require('../../utils/dataLoader')
+const debounce = require('../../utils/debounce')
+
 const DEBOUNCE_TIME = 400
-const debounce = require('../../utils/debounce');
+const MAX_RENDER_RESULTS = 50
 
 Page({
 
   data: {
     isLoading: true,
+    loadError: '',
+    loadErrorDetail: '',
+    progressText: '',
     searchResults: [],
     resultCount: 0,
-    allDataLength: 0
+    truncated: false,
+    degradedTip: '',
+    allDataLength: 0,
+    dataUpdatedAt: ''
   },
 
   onLoad() {
-    this.loadAllData()
+    // 全量数据只放普通属性，不进入 data，不经过 setData
+    this.allData = []
+    this.lastKeyword = ''
+    this.loading = false
+    this.bindNetworkStatus()
+    this.loadAllData({})
   },
 
-  async loadAllData() {
-    try {
-      const requests = [];
-      const cacheBuster = Date.now(); // 生成唯一时间戳参数（共用）
-      for (let i = 0; i < app.globalData.CHUNK_COUNT; i++) {
-        const chunkId = i.toString().padStart(3, '0');
-        requests.push(
-          new Promise((resolve, reject) => {
-            wx.request({
-              url: `${app.globalData.CDN_BASE}/data/chunk_${chunkId}.json?_t=${cacheBuster}`,
-              enableCache: false,
-              success: resolve,
-              fail: reject
-            });
-          })
-        );
-      }
-
-      const res = await Promise.all(requests);
-      app.globalData.allData = res.flatMap(r => r.data);
-      this.setData({
-        allDataLength: app.globalData.allData.length,
-        isLoading: false,
-        allData: app.globalData.allData // 显式赋值
-      });
-    } catch (error) {
-      wx.showToast({
-        title: '数据加载失败',
-        icon: 'error'
-      });
-      this.setData({
-        isLoading: false,
-        allData: []
-      }); // 数据加载失败时回退为空数组
+  onShow() {
+    // 加载中切后台/锁屏可能中断请求；回前台且没有数据时自动补一次
+    if (!this.loading && this.allData.length === 0) {
+      this.loadAllData({})
     }
   },
 
+  onUnload() {
+    if (this._networkHandler && wx.offNetworkStatusChange) {
+      wx.offNetworkStatusChange(this._networkHandler)
+    }
+  },
+
+  bindNetworkStatus() {
+    if (this._networkBound || typeof wx.onNetworkStatusChange !== 'function') return
+    this._networkBound = true
+    const self = this
+    this._networkHandler = function (res) {
+      if (res && res.isConnected && self.data.loadError && !self.loading) {
+        self.loadAllData({})
+      }
+    }
+    wx.onNetworkStatusChange(this._networkHandler)
+  },
+
+  loadAllData(options) {
+    if (this.loading) return
+    this.loading = true
+    const self = this
+
+    this.setData({
+      isLoading: true,
+      loadError: '',
+      loadErrorDetail: '',
+      progressText: '数据加载中...'
+    })
+
+    dataLoader
+      .load({
+        forceRefresh: !!(options && options.forceRefresh),
+        onProgress: function (progress) {
+          self.setData({
+            progressText: '数据加载中... ' + progress.loaded + '/' + progress.total
+          })
+        }
+      })
+      .then(function (result) {
+        self.allData = result.records || []
+
+        const manifest = result.manifest || {}
+        const stamp = manifest.generatedAt || ''
+        const match = /^(\d{4})-(\d{2})/.exec(stamp)
+
+        self.setData({
+          isLoading: false,
+          progressText: '',
+          allDataLength: self.allData.length,
+          degradedTip: result.degraded ? '网络异常，已使用本地缓存数据' : '',
+          dataUpdatedAt: match ? match[1] + '年' + match[2] + '月' : ''
+        })
+
+        if (result.degraded) {
+          wx.showToast({ title: '已使用本地缓存数据', icon: 'none' })
+        }
+
+        self.refreshResults()
+      })
+      .catch(function (error) {
+        console.error('[load] 数据加载失败', error)
+        self.setData({
+          isLoading: false,
+          progressText: '',
+          loadError: '数据加载失败',
+          loadErrorDetail: (error && error.message) || String(error)
+        })
+      })
+      .then(function () {
+        self.loading = false
+      })
+  },
+
+  handleRetry() {
+    this.loadAllData({ forceRefresh: true })
+  },
 
   handleInput: debounce(function (e) {
-    if (!this.data.allData || this.data.isLoading) {
-      wx.showToast({
-        title: '数据未加载完成',
-        icon: 'none'
-      });
-      return;
+    if (this.data.isLoading || this.allData.length === 0) {
+      wx.showToast({ title: '数据加载中，请稍候', icon: 'none' })
+      return
     }
-
-    const keyword = e.detail.value.trim().toLowerCase();
-    const results = this.search(keyword);
-    this.setData({
-      searchResults: results,
-      resultCount: results.length
-    });
+    this.refreshResults(e.detail.value)
   }, DEBOUNCE_TIME),
 
+  /**
+   * 重新计算并渲染结果（keyword 省略时沿用上一次输入）
+   */
+  refreshResults(rawKeyword) {
+    const keyword = String(
+      rawKeyword === undefined || rawKeyword === null ? this.lastKeyword : rawKeyword
+    )
+      .trim()
+      .toLowerCase()
+
+    this.lastKeyword = keyword
+
+    const results = this.search(keyword)
+    const visible = results.slice(0, MAX_RENDER_RESULTS)
+
+    this.setData({
+      searchResults: visible,
+      resultCount: results.length,
+      truncated: results.length > visible.length
+    })
+  },
 
   search(keyword) {
-    // 新增空关键词判断
-    if (!keyword || !this.data.allData) return [];
+    if (!keyword || !this.allData.length) return []
 
-    return this.data.allData.reduce((results, item) => {
-      if (!item || typeof item !== 'object') return results;
+    const results = []
+    const list = this.allData
 
-      try {
-        const matchConditions = [
-          item.base_id?.startsWith(keyword),
-          item.name?.toLowerCase().includes(keyword),
-          item.pinyin?.includes(keyword)
-        ];
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i]
+      if (!item || typeof item !== 'object') continue
 
-        if (matchConditions.some(Boolean)) {
-          results.push(Object.assign({}, item)); // 返回数据副本避免污染
-        }
-      } catch (e) {
-        console.warn('异常数据项:', item, e);
+      const baseId = item.base_id == null ? '' : String(item.base_id)
+      const name = item.name == null ? '' : String(item.name).toLowerCase()
+      const pinyin = item.pinyin == null ? '' : String(item.pinyin)
+
+      // 学号前缀匹配 / 姓名包含匹配 / 全拼包含匹配
+      if (
+        baseId.indexOf(keyword) === 0 ||
+        name.indexOf(keyword) !== -1 ||
+        pinyin.indexOf(keyword) !== -1
+      ) {
+        results.push(item)
       }
+    }
 
-      return results;
-    }, []);
+    return results
   },
 
   // 分享给朋友
@@ -101,13 +175,7 @@ Page({
     return {
       title: '叔蘋奖学金得奖信息查询系统',
       path: '/pages/index/index',
-      imageUrl: '/static/shuping_logo.webp',
-      success: function(res) {
-        console.log('分享成功', res);
-      },
-      fail: function(res) {
-        console.log('分享失败', res);
-      }
+      imageUrl: '/static/shuping_logo.webp'
     }
   },
 
@@ -116,13 +184,7 @@ Page({
     return {
       title: '叔蘋奖学金得奖信息查询系统',
       path: '/pages/index/index',
-      imageUrl: '/static/shuping_logo.webp',
-      success: function(res) {
-        console.log('分享到朋友圈成功', res);
-      },
-      fail: function(res) {
-        console.log('分享到朋友圈失败', res);
-      }
+      imageUrl: '/static/shuping_logo.webp'
     }
   }
 
